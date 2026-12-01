@@ -21,7 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -43,6 +43,8 @@
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
 
+SPI_HandleTypeDef hspi2;
+
 TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart2;
@@ -51,6 +53,7 @@ UART_HandleTypeDef huart2;
 #define BUF_LEN 256
 uint16_t adc_buf[BUF_LEN];
 volatile uint8_t half_ready = 0, full_ready = 0;
+volatile uint32_t bar = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -60,8 +63,10 @@ static void MX_DMA_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM2_Init(void);
+static void MX_SPI2_Init(void);
 /* USER CODE BEGIN PFP */
 void process(uint16_t *buf, uint16_t len);
+void leds_write(uint32_t pattern);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -101,7 +106,10 @@ int main(void)
   MX_USART2_UART_Init();
   MX_ADC1_Init();
   MX_TIM2_Init();
+  MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
+leds_write(0);
+HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
 HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_buf, BUF_LEN);
 HAL_TIM_Base_Start(&htim2);
   /* USER CODE END 2 */
@@ -115,6 +123,9 @@ HAL_TIM_Base_Start(&htim2);
     /* USER CODE BEGIN 3 */
 if (half_ready) { half_ready = 0; process(&adc_buf[0], BUF_LEN/2); }
 if (full_ready) { full_ready = 0; process(&adc_buf[BUF_LEN/2], BUF_LEN/2); }
+
+static uint32_t last_bar = 0xFFFFFFFF;
+if (bar != last_bar) { last_bar = bar; leds_write(bar); }
   }
   /* USER CODE END 3 */
 }
@@ -225,6 +236,44 @@ static void MX_ADC1_Init(void)
 }
 
 /**
+  * @brief SPI2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_SPI2_Init(void)
+{
+
+  /* USER CODE BEGIN SPI2_Init 0 */
+
+  /* USER CODE END SPI2_Init 0 */
+
+  /* USER CODE BEGIN SPI2_Init 1 */
+
+  /* USER CODE END SPI2_Init 1 */
+  /* SPI2 parameter configuration*/
+  hspi2.Instance = SPI2;
+  hspi2.Init.Mode = SPI_MODE_MASTER;
+  hspi2.Init.Direction = SPI_DIRECTION_2LINES;
+  hspi2.Init.DataSize = SPI_DATASIZE_8BIT;
+  hspi2.Init.CLKPolarity = SPI_POLARITY_LOW;
+  hspi2.Init.CLKPhase = SPI_PHASE_1EDGE;
+  hspi2.Init.NSS = SPI_NSS_SOFT;
+  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
+  hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
+  hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
+  hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+  hspi2.Init.CRCPolynomial = 10;
+  if (HAL_SPI_Init(&hspi2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN SPI2_Init 2 */
+
+  /* USER CODE END SPI2_Init 2 */
+
+}
+
+/**
   * @brief TIM2 Initialization Function
   * @param None
   * @retval None
@@ -313,7 +362,7 @@ static void MX_DMA_Init(void)
 
   /* DMA interrupt init */
   /* DMA2_Stream0_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 0, 0);
+  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 1, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
 
 }
@@ -338,6 +387,9 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
 
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(LATCH_GPIO_Port, LATCH_Pin, GPIO_PIN_RESET);
+
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
@@ -351,6 +403,17 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LD2_GPIO_Port, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : LATCH_Pin */
+  GPIO_InitStruct.Pin = LATCH_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(LATCH_GPIO_Port, &GPIO_InitStruct);
+
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+
 /* USER CODE BEGIN MX_GPIO_Init_2 */
 /* USER CODE END MX_GPIO_Init_2 */
 }
@@ -359,19 +422,68 @@ static void MX_GPIO_Init(void)
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *h) { half_ready = 1; }
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *h) { full_ready = 1; }
 
+#define NOISE_FLOOR   40      // set to our measured silence peak_level
+#define DB_RANGE      48.0f   // bar spans -48 dB to 0 dB
+#define NUM_LEDS      32
+#define DECAY_PER_BLK 0.25f   // LEDs fallen per block, tune by eye
+#define HOLD_BLOCKS   156     // ~1 s (blocks are ~6.4 ms each)
+#define HOLD_DROP_EVERY 8     // peak marker falls 1 LED per 8 blocks
+
 volatile uint16_t peak_level = 0;
-volatile uint8_t led_count = 0;
+volatile uint8_t  led_count  = 0;
+volatile uint8_t  held_peak  = 0;
+volatile uint8_t peak_hold_enabled    = 1;   // button will toggle this later
 
 void process(uint16_t *buf, uint16_t len)
 {
-	uint16_t peak = 0;
-	for (uint16_t i = 0; i< len; i++){
-		int16_t s = (int16_t)buf[i] - 2048;
-		uint16_t a = (s<0) ? -s : s;
-		if (a>peak) peak = a;
+    static float level = 0;
+    static uint16_t hold_timer = 0, drop_cnt = 0;
+
+    uint16_t peak = 0;
+    for (uint16_t i = 0; i < len; i++) {
+        int16_t s = (int16_t)buf[i] - 2048;
+        uint16_t a = (s < 0) ? -s : s;
+        if (a > peak) peak = a;
+    }
+    peak_level = peak;
+
+    // log (dB) scale
+    float p = (float)peak - NOISE_FLOOR;
+    if (p < 1.0f) p = 1.0f;
+    float db = 20.0f * log10f(p / 2048.0f);          // -66 .. 0
+    float target = (db + DB_RANGE) / DB_RANGE * NUM_LEDS;
+    if (target < 0) target = 0;
+    if (target > NUM_LEDS) target = NUM_LEDS;
+
+    // fast attack, slow decay
+    if (target > level) level += (target - level) * 0.6f;
+    else { level -= DECAY_PER_BLK; if (level < 0) level = 0; }
+    led_count = (uint8_t)level;
+
+    // peak hold
+    if (led_count >= held_peak) { held_peak = led_count; hold_timer = HOLD_BLOCKS; drop_cnt = 0; }
+    else if (hold_timer > 0) hold_timer--;
+    else if (++drop_cnt >= HOLD_DROP_EVERY) { drop_cnt = 0; if (held_peak) held_peak--; }
+
+    // build the 32-bit pattern
+    bar = (led_count >= 32) ? 0xFFFFFFFFu : ((1u << led_count) - 1);
+    if (peak_hold_enabled && held_peak > 0) bar |= (1u << (held_peak - 1));
+}
+
+void leds_write(uint32_t pattern){
+	uint8_t d[4] = { pattern >> 24, pattern>> 16, pattern>> 8, pattern };
+	HAL_SPI_Transmit(&hspi2, d, 4, 10);
+	HAL_GPIO_WritePin(LATCH_GPIO_Port, LATCH_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(LATCH_GPIO_Port, LATCH_Pin, GPIO_PIN_RESET);
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
+	static uint32_t last_press = 0;
+	if(GPIO_Pin == B1_Pin && (HAL_GetTick()- last_press) > 200){
+		last_press = HAL_GetTick();
+		peak_hold_enabled = !peak_hold_enabled;
+		HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, peak_hold_enabled ? GPIO_PIN_SET : GPIO_PIN_RESET);
 	}
-	peak_level = peak;
-	led_count = (peak *16)/2048;
 }
 /* USER CODE END 4 */
 
