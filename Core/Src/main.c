@@ -422,12 +422,13 @@ static void MX_GPIO_Init(void)
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *h) { half_ready = 1; }
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *h) { full_ready = 1; }
 
-#define NOISE_FLOOR   40      // set to our measured silence peak_level
-#define DB_RANGE      48.0f   // bar spans -48 dB to 0 dB
+#define NOISE_FLOOR   70      // set to our measured silence peak_level
 #define NUM_LEDS      32
-#define DECAY_PER_BLK 0.25f   // LEDs fallen per block, tune by eye
+#define DECAY_PER_BLK 0.4f   // LEDs fallen per block, tune by eye
 #define HOLD_BLOCKS   156     // ~1 s (blocks are ~6.4 ms each)
 #define HOLD_DROP_EVERY 8     // peak marker falls 1 LED per 8 blocks
+#define FULL_SCALE   450.0f		// initially 2048
+#define GAMMA   0.5f
 
 volatile uint16_t peak_level = 0;
 volatile uint8_t  led_count  = 0;
@@ -449,10 +450,8 @@ void process(uint16_t *buf, uint16_t len)
 
     // log (dB) scale
     float p = (float)peak - NOISE_FLOOR;
-    if (p < 1.0f) p = 1.0f;
-    float db = 20.0f * log10f(p / 2048.0f);          // -66 .. 0
-    float target = (db + DB_RANGE) / DB_RANGE * NUM_LEDS;
-    if (target < 0) target = 0;
+    if (p < 0.0f) p = 0.0f;
+    float target = powf(p/ FULL_SCALE, GAMMA) * NUM_LEDS;
     if (target > NUM_LEDS) target = NUM_LEDS;
 
     // fast attack, slow decay
